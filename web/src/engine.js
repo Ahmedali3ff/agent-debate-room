@@ -137,7 +137,7 @@ export async function* runDebate({ complete, decision, rounds = 2, lang = 'en' }
     for (const p of PERSONAS) {
       const prompt = turns.length === 0 ? openingPrompt(q, r, rounds) : turnPrompt(q, turns, r, rounds);
       const speaker = p.name[lang] ?? p.name.en;
-      const raw = await complete(personaSystem(p, lang) + LANG_NOTE[lang], prompt, { json: false, temperature: 0.5 });
+      const raw = await complete(personaSystem(p, lang) + LANG_NOTE[lang], prompt, { json: false, temperature: 0.5, persona: p.key });
       const turn = { type: 'turn', round: r, key: p.key, speaker, text: cleanTurn(raw, speaker) };
       turns.push(turn);
       yield turn;
@@ -154,17 +154,54 @@ export async function* runDebate({ complete, decision, rounds = 2, lang = 'en' }
 }
 
 // Offline demo answers so the page can be tried (and tested) without a GPU. Clearly labelled in the UI.
+// Lines are standalone (no quoted question) and each persona has its own line per round.
+const DEMO_LINES = {
+  en: {
+    optimist: [
+      'There is real upside here: new opportunities and a lot of learning, even if it only half works.',
+      'The skeptic is right that costs are hidden, but those costs are bounded while the upside is not.',
+      'Even a partial win leaves you with experience you can use next time. That is worth paying for.',
+    ],
+    skeptic: [
+      'Ask what breaks first. Hidden costs and optimism bias are the usual killers.',
+      'The analyst is right that we have no numbers. Without them every argument here is a guess.',
+      'Set a hard limit on money and time before starting, or you will not know when to stop.',
+    ],
+    analyst: [
+      'The numbers that decide this are total cost, expected return and break-even time. We have none of them yet.',
+      'The upside the optimist describes is not quantified, so it cannot be weighed against the cost yet.',
+      'A week of research on real prices would replace most of this guessing with one number.',
+    ],
+  },
+  ar: {
+    optimist: [
+      'فيه فرصة حقيقية هنا: فرص جديدة وتعلّم كتير، حتى لو نجح الموضوع نص نص.',
+      'المتشكك صح إن فيه تكاليف خفية، بس التكاليف ليها سقف والفرصة ملهاش سقف.',
+      'حتى النجاح الجزئي بيسيبلك خبرة تستخدمها بعدين، ودي تستاهل تمنها.',
+    ],
+    skeptic: [
+      'اسأل الأول: إيه أول حاجة ممكن تبوظ؟ التكاليف الخفية والتفاؤل الزائد هما القاتل.',
+      'المحلل صح إن مفيش أرقام، ومن غير الأرقام كل الكلام هنا تخمين.',
+      'حدد سقف للفلوس والوقت قبل ما تبدأ، وإلا مش هتعرف تقف امتى.',
+    ],
+    analyst: [
+      'الأرقام اللي بتحسم الموضوع: التكلفة الكلية والعائد المتوقع ووقت التعادل، وكلها مش متاحة دلوقتي.',
+      'الفرصة اللي بيتكلم عنها المتفائل مش مقدّرة برقم، فمش ينفع نقارنها بالتكلفة.',
+      'أسبوع بحث عن أسعار حقيقية بيحوّل أغلب التخمين ده لرقم واحد.',
+    ],
+  },
+};
+
 export function demoComplete(lang = 'en') {
-  return async (system, user) => {
-    const topic = (user.match(/DECISION:\s*(.*)/) || [, '...'])[1].trim();
+  return async (system, user, opts = {}) => {
     await new Promise((r) => setTimeout(r, 300));
     const ar = lang === 'ar';
-    if (system.includes('neutral Moderator')) {
+    if (system.includes('Moderator')) {
       return JSON.stringify(
         ar
           ? {
-              recommendation: `ابدأ بخطوة صغيرة وقابلة للتراجع في: ${topic}`,
-              summary: 'هذا رد تجريبي ثابت وليس من نموذج ذكاء اصطناعي.',
+              recommendation: 'ابدأ بخطوة صغيرة وقابلة للتراجع قبل ما تلتزم بالكامل.',
+              summary: 'ده رد تجريبي ثابت وليس من نموذج ذكاء اصطناعي.',
               pros: ['فرصة حقيقية للنمو', 'تعلّم حتى لو لم ينجح'],
               cons: ['تكلفة ووقت', 'سهل التقليل من المخاطر'],
               risks: ['التحيز للتكلفة الغارقة'],
@@ -172,7 +209,7 @@ export function demoComplete(lang = 'en') {
               confidence: 'medium',
             }
           : {
-              recommendation: `Start with a small, reversible first step on: ${topic}`,
+              recommendation: 'Start with a small, reversible step before committing fully.',
               summary: 'This is a fixed demo answer, not from an AI model.',
               pros: ['Real upside if it works', 'You learn even if it fails'],
               cons: ['Upfront cost and time', 'Easy to underestimate the downside'],
@@ -182,17 +219,8 @@ export function demoComplete(lang = 'en') {
             }
       );
     }
-    const who = system.includes('Optimist') ? 0 : system.includes('Skeptic') ? 1 : 2;
-    const en = [
-      `"${topic}" has real upside: new opportunities and lots of learning, even if it only half works.`,
-      `Before "${topic}", ask what breaks. Hidden costs and optimism bias are the usual killers.`,
-      `For "${topic}" the key numbers are total cost, expected return and break-even time. We do not have them yet.`,
-    ];
-    const arr = [
-      `"${topic}" فيه فرصة حقيقية للتعلم والنمو حتى لو نجح جزئياً.`,
-      `قبل "${topic}" اسأل: ما الذي قد يفشل؟ التكاليف الخفية والتفاؤل الزائد هما الخطر.`,
-      `في "${topic}" الأرقام المهمة: التكلفة الكلية والعائد المتوقع ووقت التعادل. لا نملكها بعد.`,
-    ];
-    return (ar ? arr : en)[who];
+    const key = opts.persona ?? (system.includes('Optimist') ? 'optimist' : system.includes('Skeptic') ? 'skeptic' : 'analyst');
+    const round = Math.min(3, Math.max(1, Number((user.match(/round (\d+) of/) || [])[1] || 1)));
+    return DEMO_LINES[ar ? 'ar' : 'en'][key][round - 1];
   };
 }

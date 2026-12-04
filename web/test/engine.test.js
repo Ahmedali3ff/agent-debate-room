@@ -55,3 +55,13 @@ test('personas only see the last 4 turns and name prefixes are stripped', async 
   assert.ok(Math.max(...prompts.filter((p) => p.includes('Your turn')).map((p) => (p.match(/\[/g) || []).length)) <= 4);
   assert.equal(cleanTurn('[Skeptic] - hmm', 'Skeptic'), 'hmm');
 });
+
+test('demo answers are distinct per persona and per round, and never quote the question', async () => {
+  for (const lang of ['en', 'ar']) {
+    const items = await collect(runDebate({ complete: demoComplete(lang), decision: 'Should I move to Cairo?', rounds: 2, lang }));
+    const turns = items.filter((i) => i.type === 'turn');
+    assert.equal(turns.length, 6);
+    assert.equal(new Set(turns.map((t) => t.text)).size, 6, `${lang}: every turn must have its own line`);
+    assert.ok(turns.every((t) => !t.text.includes('Cairo')), `${lang}: demo lines must not quote the question`);
+  }
+});
