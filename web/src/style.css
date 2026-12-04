@@ -1,0 +1,31 @@
+:root { color-scheme: dark; --bg:#0b1020; --card:#121936; --line:#2a3350; --text:#e6e9f5; --muted:#98a2c3; --brand:#6d5efc; --ok:#2dd4bf; --warn:#fbbf24; }
+* { box-sizing: border-box; }
+body { margin:0; font-family: system-ui, "Segoe UI", Tahoma, sans-serif; background: radial-gradient(1200px 600px at 50% -10%, #1b2350 0%, var(--bg) 60%); color: var(--text); min-height:100vh; line-height:1.55; }
+main { max-width: 760px; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+header { display:flex; justify-content:space-between; align-items:center; gap:1rem; }
+h1 { font-size: 1.6rem; margin: 0; }
+p.tag { color: var(--muted); margin: .6rem 0 1.4rem; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor:pointer; border:0; border-radius:10px; padding:.7rem 1.1rem; background: var(--brand); color:#fff; }
+button.ghost { background: transparent; border:1px solid var(--line); }
+button:disabled { opacity:.55; cursor:not-allowed; }
+select, input[type=text] { background: var(--card); border:1px solid var(--line); border-radius:10px; padding:.7rem .8rem; }
+.card { background: var(--card); border:1px solid var(--line); border-radius:14px; padding:1rem 1.1rem; margin:1rem 0; }
+.row { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; }
+.row > input[type=text] { flex:1; min-width: 200px; }
+.hint { color: var(--muted); font-size:.9rem; }
+.bar { height:10px; border-radius:99px; background:#1b2350; overflow:hidden; margin:.6rem 0; }
+.bar > i { display:block; height:100%; width:0; background: linear-gradient(90deg, var(--brand), var(--ok)); transition: width .25s; }
+.alert { border-color: var(--warn); }
+.alert h2 { margin:.1rem 0 .4rem; font-size:1.05rem; color: var(--warn); }
+.badge { display:inline-block; font-size:.78rem; padding:.15rem .55rem; border-radius:99px; border:1px solid var(--warn); color: var(--warn); }
+.turn { border-inline-start: 4px solid var(--brand); }
+.turn.optimist { border-color:#34d399 } .turn.skeptic { border-color:#f87171 } .turn.analyst { border-color:#60a5fa }
+.turn b { display:block; font-size:.82rem; color: var(--muted); margin-bottom:.25rem; }
+.rec { border-color: var(--ok); }
+.rec h2 { margin:.1rem 0 .5rem; font-size:1.1rem; color: var(--ok); }
+.rec h3 { margin:.9rem 0 .2rem; font-size:.95rem; color: var(--muted); }
+.rec ul { margin:.2rem 0; padding-inline-start: 1.2rem; }
+.lead { font-size:1.08rem; font-weight:600; }
+[hidden] { display:none !important; }
+@media (max-width: 480px) { h1 { font-size:1.3rem; } }

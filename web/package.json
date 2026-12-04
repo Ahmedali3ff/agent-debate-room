@@ -1,0 +1,18 @@
+{
+  "name": "agent-debate-room-web",
+  "version": "1.0.0",
+  "description": "Browser-only Agent Debate Room (WebLLM, WebGPU)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@mlc-ai/web-llm": "^0.2.89",
+    "vite": "^8.4.1"
+  },
+  "private": true,
+  "type": "module"
+}
