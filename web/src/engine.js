@@ -1,14 +1,48 @@
 // Debate logic. No browser APIs here, so it runs in the page and in the tests.
-// `complete(system, user, { json })` is supplied by the caller (WebLLM or the demo provider).
+// `complete(system, user, { json, temperature })` is supplied by the caller (WebLLM or the demo provider).
 
 export const PERSONAS = [
-  { key: 'optimist', name: { en: 'Optimist', ar: 'المتفائل' }, system: 'You are the Optimist in a decision debate. Argue for the upside: opportunities, growth, learning, best-case outcomes. Max 60 words, plain text. Answer the others if they spoke.' },
-  { key: 'skeptic', name: { en: 'Skeptic', ar: 'المتشكك' }, system: 'You are the Skeptic in a decision debate. Challenge assumptions: risks, hidden costs, failure modes. Max 60 words, plain text. Answer the others if they spoke.' },
-  { key: 'analyst', name: { en: 'Financial Analyst', ar: 'المحلل المالي' }, system: 'You are the Financial Analyst in a decision debate. Focus on numbers: costs, returns, break-even, opportunity cost, missing data. Max 60 words, plain text. Answer the others if they spoke.' },
+  {
+    key: 'optimist',
+    name: { en: 'Optimist', ar: 'المتفائل' },
+    lens: { en: 'the upside: opportunities, growth, learning, best case', ar: 'الفرصة: الفرص والنمو والتعلم وأفضل حالة' },
+  },
+  {
+    key: 'skeptic',
+    name: { en: 'Skeptic', ar: 'المتشكك' },
+    lens: { en: 'what breaks: risks, hidden costs, failure modes', ar: 'ما الذي قد يفشل: المخاطر والتكاليف الخفية وأنماط الفشل' },
+  },
+  {
+    key: 'analyst',
+    name: { en: 'Financial Analyst', ar: 'المحلل المالي' },
+    lens: { en: 'numbers: cost, return, break-even, opportunity cost, missing data', ar: 'الأرقام: التكلفة والعائد ووقت التعادل وتكلفة الفرصة والبيانات الناقصة' },
+  },
 ];
 
+// Shared rules. Accuracy first: no invented facts, no drifting off topic, answer the previous point.
+const RULES_EN =
+  "Rules for every turn:\n" +
+  "- Stay on the user's decision. Never switch to a different question.\n" +
+  '- If someone spoke before you, answer their exact point in one clause (agree, disagree or refine), then add one consideration nobody has raised yet.\n' +
+  '- Never invent facts, numbers, prices, dates, laws, studies or quotes. If a number matters and you do not have it, say it is unknown and name the one place the user could look it up.\n' +
+  '- No preamble, no restating the decision, no name prefix. Plain text, max 60 words.';
+
+const RULES_AR =
+  'قواعد كل جولة:\n' +
+  '- التزم بقرار المستخدم ولا تغيّر الموضوع.\n' +
+  '- لو حد تكلم قبلك، رد على نقطته بالتحديد في جملة واحدة (توافق أو تعترض أو تعدّل)، وبعدها أضف نقطة جديدة لم تُطرح.\n' +
+  '- ممنوع تختلق أرقام أو أسعار أو تواريخ أو قوانين أو دراسات. لو رقم مهم ومش متاح، قول إنه غير معروف واذكر المكان الوحيد اللي المستخدم يقدر يعرف منه.\n' +
+  '- بدون مقدمة ولا إعادة صياغة للسؤال ولا اسم المتحدث. نص عادي، 60 كلمة كحد أقصى.';
+
+export const personaSystem = (persona, lang = 'en') =>
+  lang === 'ar'
+    ? `أنت ${persona.name.ar} في مناظرة حول قرار. زاويتك: ${persona.lens.ar}.\n\n${RULES_AR}`
+    : `You are the ${persona.name.en} in a debate about a decision. Your lens: ${persona.lens.en}.\n\n${RULES_EN}`;
+
 export const MODERATOR_SYSTEM =
-  'You are the neutral Moderator. Read the debate and answer with ONLY a JSON object, no other text. ' +
+  'You are the neutral Moderator. Read the debate and reply with ONLY a JSON object, no other text.\n' +
+  'Ground every line in arguments that were actually made above. Do not add new facts, numbers or claims of your own.\n' +
+  'If the debate has no concrete data, say that in "summary" and keep "confidence" at "low" or "medium".\n' +
   'Keys: "recommendation" (one clear sentence), "summary" (string), "pros", "cons", "risks", "next_steps" (each a short list of strings), "confidence" ("low", "medium" or "high").';
 
 export const LANG_NOTE = { en: '', ar: ' Answer in Arabic.' };
@@ -38,7 +72,9 @@ export function repairJson(text) {
     try {
       const data = JSON.parse(c);
       if (data && typeof data === 'object' && !Array.isArray(data)) return data;
-    } catch { /* try the next repair */ }
+    } catch {
+      /* try the next repair */
+    }
   }
   return null;
 }
@@ -52,7 +88,10 @@ export function parseRecommendation(raw) {
     return {
       recommendation: String(data.recommendation ?? '').trim() || String(raw).trim(),
       summary: String(data.summary ?? ''),
-      pros: list(data.pros), cons: list(data.cons), risks: list(data.risks), next_steps: list(data.next_steps),
+      pros: list(data.pros),
+      cons: list(data.cons),
+      risks: list(data.risks),
+      next_steps: list(data.next_steps),
       confidence: CONFIDENCE.includes(conf) ? conf : 'medium',
       structured: true,
     };
@@ -60,12 +99,33 @@ export function parseRecommendation(raw) {
   return { recommendation: String(raw).trim(), summary: '', pros: [], cons: [], risks: [], next_steps: [], confidence: 'medium', structured: false };
 }
 
-const transcript = (turns, last) => turns.slice(last ? -last : 0).map((t) => `[${t.speaker}] ${t.text}`).join('\n').slice(-MAX_TRANSCRIPT_CHARS);
+const transcript = (turns, last) =>
+  turns
+    .slice(last ? -last : 0)
+    .map((t) => `[${t.speaker}] ${t.text}`)
+    .join('\n')
+    .slice(-MAX_TRANSCRIPT_CHARS);
 
 export function cleanTurn(text, speaker) {
   const escaped = speaker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const t = String(text).trim().replace(new RegExp(`^\\[?${escaped}\\]?\\s*[:\\-]\\s*`, 'i'), '').trim().replace(/^"|"$/g, '');
+  const t = String(text)
+    .trim()
+    .replace(new RegExp(`^\\[?${escaped}\\]?\\s*[:\\-]\\s*`, 'i'), '')
+    .trim()
+    .replace(/^"|"$/g, '');
   return t || '(no answer)';
+}
+
+// A short first-round prompt: no debate yet, so ask for the opening lens only.
+function openingPrompt(decision, round, rounds) {
+  return `DECISION: ${decision}\n\nDebate so far:\n(nobody has spoken yet)\n\nYour turn (round ${round} of ${rounds}). Open with your lens and one concrete consideration.`;
+}
+
+function turnPrompt(decision, turns, round, rounds) {
+  return (
+    `DECISION: ${decision}\n\nDebate so far:\n${transcript(turns, CONTEXT_TURNS)}\n\n` +
+    `Your turn (round ${round} of ${rounds}). Answer the last speaker's point, then add one new consideration. Do not repeat what was already said.`
+  );
 }
 
 // Async generator: yields { type: 'turn', ... } for each speech, then { type: 'result', ... }.
@@ -75,45 +135,64 @@ export async function* runDebate({ complete, decision, rounds = 2, lang = 'en' }
   const turns = [];
   for (let r = 1; r <= rounds; r++) {
     for (const p of PERSONAS) {
-      const prompt = `DECISION: ${q}\n\nDebate so far:\n${transcript(turns, CONTEXT_TURNS) || '(nobody has spoken yet)'}\n\nYour turn (round ${r} of ${rounds}).`;
+      const prompt = turns.length === 0 ? openingPrompt(q, r, rounds) : turnPrompt(q, turns, r, rounds);
       const speaker = p.name[lang] ?? p.name.en;
-      const turn = { type: 'turn', round: r, key: p.key, speaker, text: cleanTurn(await complete(p.system + LANG_NOTE[lang], prompt, { json: false }), speaker) };
+      const raw = await complete(personaSystem(p, lang) + LANG_NOTE[lang], prompt, { json: false, temperature: 0.5 });
+      const turn = { type: 'turn', round: r, key: p.key, speaker, text: cleanTurn(raw, speaker) };
       turns.push(turn);
       yield turn;
     }
   }
   const mod = MODERATOR_SYSTEM + (lang === 'ar' ? ' Write the JSON values in Arabic but keep the keys and the confidence value in English.' : '');
-  const prompt = `DECISION: ${q}\n\nFull debate:\n${transcript(turns)}`;
-  let rec = parseRecommendation(await complete(mod, prompt, { json: true }));
+  const prompt = `DECISION: ${q}\n\nFull debate:\n${transcript(turns)}\n\nVerdict, grounded only in the arguments above.`;
+  let rec = parseRecommendation(await complete(mod, prompt, { json: true, temperature: 0.2 }));
   if (!rec.structured) {
-    const again = parseRecommendation(await complete(mod, `${prompt}\n\nReply with ONLY the JSON object. No other text.`, { json: true }));
+    const again = parseRecommendation(await complete(mod, `${prompt}\n\nReply with ONLY the JSON object. No other text.`, { json: true, temperature: 0.1 }));
     if (again.structured) rec = again;
   }
-  yield { type: 'result', ...rec };
+  yield { type: 'result', ...rec, grounding: 'model-opinion' };
 }
 
 // Offline demo answers so the page can be tried (and tested) without a GPU. Clearly labelled in the UI.
 export function demoComplete(lang = 'en') {
   return async (system, user) => {
     const topic = (user.match(/DECISION:\s*(.*)/) || [, '...'])[1].trim();
-    await new Promise((r) => setTimeout(r, 350));
+    await new Promise((r) => setTimeout(r, 300));
     const ar = lang === 'ar';
     if (system.includes('neutral Moderator')) {
-      return JSON.stringify(ar ? {
-        recommendation: `ابدأ بخطوة صغيرة وقابلة للتراجع في: ${topic}`,
-        summary: 'هذا رد تجريبي ثابت وليس من نموذج ذكاء اصطناعي.',
-        pros: ['فرصة حقيقية للنمو', 'تعلّم حتى لو لم ينجح'], cons: ['تكلفة ووقت', 'سهل التقليل من المخاطر'], risks: ['التحيز للتكلفة الغارقة'],
-        next_steps: ['حدد أقصى خسارة تقبلها', 'جرّب بشكل صغير أولاً', 'أعد القرار بعد التجربة'], confidence: 'medium',
-      } : {
-        recommendation: `Start with a small, reversible first step on: ${topic}`,
-        summary: 'This is a fixed demo answer, not from an AI model.',
-        pros: ['Real upside if it works', 'You learn even if it fails'], cons: ['Upfront cost and time', 'Easy to underestimate the downside'], risks: ['Sunk-cost bias', 'Missing cost data'],
-        next_steps: ['Write down the most you can afford to lose', 'Run a small trial first', 'Decide again once you have real numbers'], confidence: 'medium',
-      });
+      return JSON.stringify(
+        ar
+          ? {
+              recommendation: `ابدأ بخطوة صغيرة وقابلة للتراجع في: ${topic}`,
+              summary: 'هذا رد تجريبي ثابت وليس من نموذج ذكاء اصطناعي.',
+              pros: ['فرصة حقيقية للنمو', 'تعلّم حتى لو لم ينجح'],
+              cons: ['تكلفة ووقت', 'سهل التقليل من المخاطر'],
+              risks: ['التحيز للتكلفة الغارقة'],
+              next_steps: ['حدد أقصى خسارة تقبلها', 'جرّب بشكل صغير أولاً', 'أعد القرار بعد التجربة'],
+              confidence: 'medium',
+            }
+          : {
+              recommendation: `Start with a small, reversible first step on: ${topic}`,
+              summary: 'This is a fixed demo answer, not from an AI model.',
+              pros: ['Real upside if it works', 'You learn even if it fails'],
+              cons: ['Upfront cost and time', 'Easy to underestimate the downside'],
+              risks: ['Sunk-cost bias', 'Missing cost data'],
+              next_steps: ['Write down the most you can afford to lose', 'Run a small trial first', 'Decide again once you have real numbers'],
+              confidence: 'medium',
+            }
+      );
     }
     const who = system.includes('Optimist') ? 0 : system.includes('Skeptic') ? 1 : 2;
-    const en = [`"${topic}" has real upside: new opportunities and lots of learning, even if it only half works.`, `Before "${topic}", ask what breaks. Hidden costs and optimism bias are the usual killers.`, `For "${topic}" the key numbers are total cost, expected return and break-even time. We do not have them yet.`];
-    const arr = [`"${topic}" فيه فرصة حقيقية للتعلم والنمو حتى لو نجح جزئياً.`, `قبل "${topic}" اسأل: ما الذي قد يفشل؟ التكاليف الخفية والتفاؤل الزائد هما الخطر.`, `في "${topic}" الأرقام المهمة: التكلفة الكلية والعائد المتوقع ووقت التعادل. لا نملكها بعد.`];
+    const en = [
+      `"${topic}" has real upside: new opportunities and lots of learning, even if it only half works.`,
+      `Before "${topic}", ask what breaks. Hidden costs and optimism bias are the usual killers.`,
+      `For "${topic}" the key numbers are total cost, expected return and break-even time. We do not have them yet.`,
+    ];
+    const arr = [
+      `"${topic}" فيه فرصة حقيقية للتعلم والنمو حتى لو نجح جزئياً.`,
+      `قبل "${topic}" اسأل: ما الذي قد يفشل؟ التكاليف الخفية والتفاؤل الزائد هما الخطر.`,
+      `في "${topic}" الأرقام المهمة: التكلفة الكلية والعائد المتوقع ووقت التعادل. لا نملكها بعد.`,
+    ];
     return (ar ? arr : en)[who];
   };
 }
