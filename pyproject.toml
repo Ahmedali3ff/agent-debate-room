@@ -1,0 +1,19 @@
+[project]
+name = "agent-debate-room"
+version = "0.1.0"
+description = "An optimist, a skeptic and a financial analyst debate your decision; a moderator writes the recommendation."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+debate-room = "debate_room.cli:main"
+
+[tool.setuptools]
+packages = ["debate_room"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
