@@ -7,8 +7,8 @@ import pytest
 
 from debate_room.cli import main
 from debate_room.config import Config
-from debate_room.engine import Recommendation, Turn, parse_recommendation, run_debate
-from debate_room.providers import AnthropicProvider, MockProvider, OpenAIProvider, ProviderError, make_provider
+from debate_room.engine import Recommendation, Turn, parse_recommendation, repair_json, run_debate
+from debate_room.providers import AnthropicProvider, MockProvider, OllamaProvider, OpenAIProvider, ProviderError, make_provider
 from debate_room.web import make_handler
 
 
@@ -43,10 +43,17 @@ def test_parse_bad_confidence_defaults():
     assert parse_recommendation('{"recommendation":"x","confidence":"sure"}').confidence == "medium"
 
 
-def test_config_defaults_to_mock_without_key():
+def test_config_defaults_to_local_ollama():
     cfg = Config.from_env({})
-    assert cfg.provider == "mock" and cfg.rounds == 2
-    assert isinstance(make_provider(cfg), MockProvider)
+    assert (cfg.provider, cfg.model, cfg.base_url) == ("ollama", "llama3.2", "http://localhost:11434")
+    assert isinstance(make_provider(cfg), OllamaProvider)
+    assert isinstance(make_provider(Config.from_env({"DEBATE_PROVIDER": "mock"})), MockProvider)
+
+
+def test_local_openai_compatible_needs_no_key():
+    cfg = Config.from_env({"DEBATE_PROVIDER": "local"})
+    assert cfg.base_url == "http://localhost:8080/v1"
+    assert isinstance(make_provider(cfg), OpenAIProvider)
 
 
 def test_config_reads_provider_key_and_model():
@@ -87,7 +94,7 @@ def test_cli_reports_missing_key(monkeypatch, capsys):
 
 
 def test_web_stream_and_health():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Config(rounds=1)))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Config(provider="mock", rounds=1)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
@@ -145,3 +152,86 @@ def test_anthropic_provider_request_and_parse():
         assert path == "/v1/messages" and {k.lower(): v for k, v in headers.items()}["x-api-key"] == "k" and payload["system"] == "sys"
     finally:
         srv.shutdown()
+
+
+def test_repair_json_handles_small_model_mistakes():
+    assert repair_json('Sure! {"recommendation": "Go", "pros": ["a", "b",],}')["pros"] == ["a", "b"]
+    assert repair_json("{'recommendation': 'Go', 'confidence': 'low'}")["confidence"] == "low"
+    assert repair_json('{"recommendation": "Go", "pros": ["a", "b"')["pros"] == ["a", "b"]  # cut off
+    assert repair_json("no json here") is None
+
+
+def test_moderator_retries_once_when_not_json():
+    class Flaky(MockProvider):
+        moderator_calls = 0
+
+        def complete(self, system, user, json_mode=False):
+            if "neutral Moderator" in system:
+                Flaky.moderator_calls += 1
+                if Flaky.moderator_calls == 1:
+                    return "I think you should do it."
+            return super().complete(system, user, json_mode)
+
+    rec = list(run_debate(Flaky(), "Move?", rounds=1))[-1]
+    assert Flaky.moderator_calls == 2 and rec.structured and rec.next_steps
+
+
+def test_plain_text_moderator_still_gives_a_recommendation():
+    class Rambler(MockProvider):
+        def complete(self, system, user, json_mode=False):
+            return "Just do it." if "neutral Moderator" in system else super().complete(system, user, json_mode)
+
+    rec = list(run_debate(Rambler(), "Move?", rounds=1))[-1]
+    assert rec.recommendation == "Just do it." and not rec.structured
+
+
+def test_persona_prefix_is_cleaned_and_context_is_short():
+    seen = []
+
+    class Spy(MockProvider):
+        def complete(self, system, user, json_mode=False):
+            seen.append(user)
+            if "Optimist" in system:
+                return "Optimist: Great idea."
+            return super().complete(system, user, json_mode)
+
+    items = list(run_debate(Spy(), "Move?", rounds=3))
+    assert items[0].text == "Great idea."
+    persona_prompts = [u for u in seen if "Your turn" in u]
+    assert max(p.count("[") for p in persona_prompts) <= 4
+
+
+def _ollama_server(reply):
+    srv, H = _fake_llm(lambda p: reply)
+    return srv, H
+
+
+def test_ollama_provider_request_shape():
+    srv, H = _ollama_server({"message": {"content": " hello "}})
+    try:
+        cfg = Config.from_env({"DEBATE_BASE_URL": f"http://127.0.0.1:{srv.server_address[1]}", "DEBATE_MODEL": "qwen2.5:3b"})
+        p = make_provider(cfg)
+        assert p.complete("sys", "usr") == "hello"
+        assert p.complete("sys", "usr", json_mode=True) == "hello"
+        (path, _, plain), (_, _, js) = H.seen
+        assert path == "/api/chat" and plain["model"] == "qwen2.5:3b" and plain["stream"] is False
+        assert "format" not in plain and js["format"] == "json"
+    finally:
+        srv.shutdown()
+
+
+def test_ollama_not_running_gives_helpful_error():
+    cfg = Config.from_env({"DEBATE_BASE_URL": "http://127.0.0.1:1"})
+    with pytest.raises(ProviderError, match="Is it running"):
+        make_provider(cfg).complete("s", "u")
+
+
+def test_ollama_missing_model_gives_helpful_error(monkeypatch):
+    from debate_room import providers
+
+    def boom(*a, **k):
+        raise ProviderError("HTTP 404 from x: model not found")
+
+    monkeypatch.setattr(providers, "_post_json", boom)
+    with pytest.raises(ProviderError, match="ollama pull llama3.2"):
+        make_provider(Config.from_env({})).complete("s", "u")

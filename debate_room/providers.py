@@ -17,7 +17,7 @@ class ProviderError(RuntimeError):
 
 
 class Provider:
-    def complete(self, system: str, user: str) -> str:  # pragma: no cover - interface
+    def complete(self, system: str, user: str, json_mode: bool = False) -> str:  # pragma: no cover - interface
         raise NotImplementedError
 
 
@@ -44,7 +44,7 @@ class AnthropicProvider(Provider):
             raise ProviderError("ANTHROPIC_API_KEY is not set. Use DEBATE_PROVIDER=mock to run without a key.")
         self.cfg = cfg
 
-    def complete(self, system: str, user: str) -> str:
+    def complete(self, system: str, user: str, json_mode: bool = False) -> str:
         data = _post_json(
             f"{self.cfg.base_url}/v1/messages",
             {"x-api-key": self.cfg.api_key, "anthropic-version": "2023-06-01"},
@@ -65,15 +65,15 @@ class AnthropicProvider(Provider):
 class OpenAIProvider(Provider):
     """Works with OpenAI and any OpenAI-compatible endpoint (set DEBATE_BASE_URL)."""
 
-    def __init__(self, cfg: Config):
-        if not cfg.api_key:
+    def __init__(self, cfg: Config, need_key: bool = True):
+        if need_key and not cfg.api_key:
             raise ProviderError("OPENAI_API_KEY is not set. Use DEBATE_PROVIDER=mock to run without a key.")
         self.cfg = cfg
 
-    def complete(self, system: str, user: str) -> str:
+    def complete(self, system: str, user: str, json_mode: bool = False) -> str:
         data = _post_json(
             f"{self.cfg.base_url}/chat/completions",
-            {"Authorization": f"Bearer {self.cfg.api_key}"},
+            {"Authorization": f"Bearer {self.cfg.api_key or 'none'}"},
             {
                 "model": self.cfg.model,
                 "max_tokens": 700,
@@ -90,10 +90,48 @@ class OpenAIProvider(Provider):
             raise ProviderError(f"Unexpected OpenAI response: {str(data)[:200]}") from exc
 
 
+class OllamaProvider(Provider):
+    """Local open models through Ollama (https://ollama.com). No key, nothing leaves the machine."""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+
+    def complete(self, system: str, user: str, json_mode: bool = False) -> str:
+        payload = {
+            "model": self.cfg.model,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "options": {"temperature": 0.7, "num_predict": 500},
+        }
+        if json_mode:
+            payload["format"] = "json"
+        try:
+            data = _post_json(f"{self.cfg.base_url}/api/chat", {}, payload, self.cfg.timeout)
+        except ProviderError as exc:
+            msg = str(exc)
+            if "Could not reach" in msg:
+                raise ProviderError(
+                    f"Cannot reach Ollama at {self.cfg.base_url}. Is it running? Start the Ollama app "
+                    "(or run 'ollama serve'), then try again."
+                ) from exc
+            if "HTTP 404" in msg:
+                raise ProviderError(
+                    f"Ollama does not have the model '{self.cfg.model}'. Download it with: ollama pull {self.cfg.model}"
+                ) from exc
+            raise
+        try:
+            return data["message"]["content"].strip()
+        except (KeyError, TypeError) as exc:
+            raise ProviderError(f"Unexpected Ollama response: {str(data)[:200]}") from exc
+
+
 class MockProvider(Provider):
     """Deterministic offline provider for tests and demos. Needs no key."""
 
-    def complete(self, system: str, user: str) -> str:
+    def complete(self, system: str, user: str, json_mode: bool = False) -> str:
         topic = _between(user, "DECISION:", "\n").strip() or "this decision"
         if "neutral Moderator" in system:
             return json.dumps(
@@ -135,4 +173,8 @@ def make_provider(cfg: Config) -> Provider:
         return AnthropicProvider(cfg)
     if cfg.provider == "openai":
         return OpenAIProvider(cfg)
-    raise ProviderError(f"Unknown DEBATE_PROVIDER '{cfg.provider}'. Use mock, anthropic or openai.")
+    if cfg.provider == "ollama":
+        return OllamaProvider(cfg)
+    if cfg.provider == "local":  # llama.cpp server, LM Studio, vLLM: any OpenAI-compatible local URL
+        return OpenAIProvider(cfg, need_key=False)
+    raise ProviderError(f"Unknown DEBATE_PROVIDER '{cfg.provider}'. Use mock, ollama, local, anthropic or openai.")
